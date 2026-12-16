@@ -1,6 +1,6 @@
 //go:build kyse
 
-package skeleton
+package goproxy
 
 @go
 // IndexData is what a handler hands this page.
