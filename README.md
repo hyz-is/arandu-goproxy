@@ -4,236 +4,154 @@
 
 # Arandu Goproxy
 
-An Arandu package. It registers its own routes, owns its own table, and decides
-for itself who may reach either.
+A command that publishes a Go module version into a folder inside your
+application, so a build can find it before it is on GitHub or on
+`proxy.golang.org`.
 
-## Install
+The folder is a Go module proxy on disk: `<module>/@v/list`, `<version>.info`,
+`.mod` and `.zip`, which is what `GOPROXY=file://...` serves. The application
+points `GOPROXY` at it first and at the public proxy second, so the new version
+comes from the folder, every other module comes from the proxy, and `go.mod`
+needs no `replace`.
 
-```bash
-go get github.com/hyz-is/arandu-goproxy
-```
+The case it was made for: a `hyz-is/arandu-*` module has a new tag on the
+author's machine, the push to GitHub is not possible, and the application's
+`docker build` still has to find that tag.
 
-## Wire it
-
-An Arandu application registers a module explicitly. There is no service
-provider, no container and no discovery, so these are the lines to paste into
-`bootstrap/app.go`, and the views add one import below.
-
-The import, with the other module imports:
-
-```go
-import (
-	goproxy "github.com/hyz-is/arandu-goproxy"
-)
-```
-
-The construction, in `App`, once `NewAppServiceProvider` has returned. `New`
-refuses a wiring that cannot work and `Configure` has no way to return that
-error, so the module is built where the error can leave; the database and the
-session store are the ones the framework built from the configuration:
-
-```go
-	goproxyModule, err := goproxy.New(goproxy.Config{}, drivers.DB, drivers.Sessions)
-	if err != nil {
-		_ = drivers.Close()
-		return nil, err
-	}
-```
-
-And the registration, in the `WithProviders(...)` chain the builder is made of:
-
-```go
-	return Configure(cfg, drivers, app).
-		WithProviders(goproxyModule).
-		WithVersion(version, commit).
-		Create()
-```
-
-Then, once, before the application serves:
+## Run it
 
 ```bash
-aru migrate
+go run github.com/hyz-is/arandu-goproxy@latest add github.com/hyz-is/arandu-ticket@v0.5.0 \
+    --from ~/Developer/hyz-is/modules/arandu-ticket \
+    --to deploy/goproxy
 ```
 
-This package owns a table, which is why the migration step is not optional and
-why `arandu.mod.toml` says `migrations = true`.
-
-## Publish the views
-
-This package carries the markup of its own pages and hands it over instead of
-rendering it from the inside, because a page you cannot edit is a page that says
-the wrong thing in your product.
-
-Look at what would be written, then write it:
-
-```bash
-aru vendor:publish --tag=view
-aru vendor:publish --tag=view --apply
+```
+github.com/hyz-is/arandu-ticket v0.5.0 h1:8cl3Hm8+utmmnaDkoEjamMfQeUQ6XoX73Dy6vxuj2NA=
+github.com/hyz-is/arandu-ticket v0.5.0/go.mod h1:i5xX/jKStkv9o7/vsUrKBhCzrSQ9UOpgQVvcud5tGt0=
+added github.com/hyz-is/arandu-ticket@v0.5.0 to deploy/goproxy
 ```
 
-Nothing is written without `--apply`. The preview lists every file as `create`,
-`update`, `unchanged` or `conflict`, and running the command a second time
-writes nothing. A file changed outside its `arandu:begin custom` markers is
-reported as a conflict and left alone; `--force` publishes over one, and even
-then what is inside the markers is carried forward.
+Nothing is added to your `go.mod`: `go run <module>@latest` runs a published
+module without touching the dependency graph. The two `h1:` lines go to
+standard output and everything else to standard error, so the lines can be piped
+into `go.sum`.
 
-The files land under `resources/views/modules/goproxy/`, and from that point
-they are yours. Nothing of this package is compiled beside them, so no view name
-is registered twice and no rule has to decide which of two files won — the
-consequence being that a view of this package that changes later does not reach
-a project that already published it.
+### `add <module>@<version>`
 
-Two steps are left to you, and they are left to you because a command that
-edited `bootstrap/app.go` behind your back is a command whose output nobody can
-explain. Compile what was written:
+Writes one version into the folder, from the **tag** of a local Git checkout,
+not from the working tree. Uncommitted changes and untracked files are not
+packed, so what lands in the folder is what the go command would build from the
+same tag once it is pushed. It needs `git` on `PATH` and no network.
 
-```bash
-aru view:build
-```
-
-and import the directory it wrote into, with the other imports:
-
-```go
-	_ "your/module/path/storage/framework/views/modules/goproxy"
-```
-
-Without that import the views are not in the binary, and the module refuses to
-boot rather than answering the first request that reaches one of them with a
-500. The refusal names the view, the command and the import.
-
-## Configuration
-
-| field | required | meaning |
+| flag | default | meaning |
 | --- | --- | --- |
-| `Prefix` | no | where the routes are mounted. Defaults to `/goproxy`. |
-| `PageSize` | no | how many records one page answers with. Defaults to 25, refused above 200. |
+| `--from` | `.` | a directory inside the checkout. For a module that lives in a subdirectory, the module's own directory; the tag is then `<subdir>/<version>`, as the go command expects |
+| `--to` | `deploy/goproxy` | the proxy folder |
+| `--rev` | the version's tag | any Git revision to pack instead of the tag |
 
-The zero `Config{}` is a valid configuration. There is no tenant to set: every
-route needs a session, and the tenant of every statement is the one on the
-Grant of whoever is signed in.
+Create the tag first (`git tag -a v0.5.0 -m v0.5.0`). Adding the same content
+twice changes nothing. Adding a version that is already in the folder with
+different content is refused, because a version is immutable and a build may
+already have hashed it into a `go.sum`; delete the version's folder if you
+really mean to replace it.
 
-`New` returns an error rather than starting half-wired, so a setting that
-cannot work fails where it is written instead of on the first request that
-needed it.
+### `verify <module>@<version>`
 
-## Routes
-
-| method | path | name |
-| --- | --- | --- |
-| `GET` | `/goproxy` | `goproxy.index` |
-| `GET` | `/goproxy/{id}` | `goproxy.show` |
-| `POST` | `/goproxy` | `goproxy.store` |
-
-Every one of them sits behind `RequireAuth`: a visitor with no session is sent
-to `/auth/login`, and the handler of a request that has one reads who is asking
-with `ctx.User()`. Behind the guard, every route is refused until the policy is
-opened. That is the state the package ships in, and it is deliberate.
-
-A handler returns the error the service returned, and the router answers it: a
-policy refusal is 403, a record that is not there is 404, and a rejected input
-goes back where it came from with the messages in the flash. A request that asks
-for JSON gets the same statuses as `application/problem+json` documents, and a
-rejected input as a 422 with the messages keyed by field. No handler maps an
-error to a status itself.
-
-## Open the policy
-
-`policy.go` denies every action and has no branch that allows one. Open what
-this package needs, one action at a time, inside the custom block:
-
-```go
-	// arandu:begin custom
-	if a == GoproxyView && (s.ID == record.ID || s.HasRole("admin")) {
-		return nil
-	}
-	// arandu:end custom
-```
-
-What is not written there stays closed, including every action added later.
-
-## The data path
-
-`Goproxy` embeds `model.Model`, and `goproxyTable`, beside it in `model.go`,
-declares its table once. `aru model:build` generates `GoproxyQuery.go` from
-it: `Goproxys(db)`, which starts a `*GoproxyQuery`, and `GoproxyCollection`.
-The file is committed and never edited by hand; regenerate it after changing
-the entity, and `aru model:build --check` fails when it is out of date.
-
-`GoproxyService` owns `*data.DB` and follows
-`validate -> security.Authorize -> Grant -> Model terminal`; handlers never hold
-the database or start a query. Every query starts at `Goproxys(s.db)`: the
-constructor returns one mutable query, so a second chain begun from a value held
-in a variable would carry the clauses of the first.
-
-Create builds the row with `Goproxys(s.db).New()` and writes `TenantID` from
-`data.Tenant(g)`. Find authorizes before reading and again against the row it
-found. List authorizes before building its scoped, allowlisted query. The table
-keeps its default `tenant_id` scope on every terminal.
-
-Terminals return `*Goproxy` and `[]*Goproxy`. Keep those pointers: a copy of a
-row keeps the model of the original, and the model refuses to write through it
-with `model.ErrUnwired`. `Resource` and `Collection` are explicit response
-snapshots and do not expose tenant or Model internals.
-
-The rules of the entity itself — an invariant, a derived value, a transition
-such as `Rename` guarded by `CanRename` — go in the custom block of `model.go`,
-as pure methods: no database, no network, no clock read inside, no Grant. The
-service orchestrates: it validates, authorizes, calls those rules and saves
-with the Grant.
-
-There is no CRUD Repository. Add one only for a complex query, read model,
-report, export or raw SQL contract that the generated query cannot express.
-
-## Layout
-
-```
-module.go         registration, routes, handlers and migrations
-config.go         what the application passes in
-model.go          the entity, its table and its own rules, and what it may answer with
-GoproxyQuery.go  the query aru model:build generates from model.go
-policy.go         who may do what
-service.go        the use cases, and Model access after authorization
-views.go          the files the application takes ownership of
-```
-
-## What is already correct, and has to stay that way
-
-**The policy denies everything.** There is no permit-all branch to delete
-later. The Service calls `security.Authorize` before its first `Goproxys(db)`
-reach, and every Model terminal requires the Grant that call produced.
-
-**Authorization precedes the Model.** The package audit checks that order in
-every exported Service method. A Model terminal enforces tenant scope; the
-preceding Policy call decides whether the action itself is allowed.
-
-**The tenant comes from `data.Tenant(g)`.** Never from the path, the body, the
-query string or a header. The value on the Grant came from the session; a value
-that arrived with the request is a value the caller chose.
-
-**Who is asking comes from the guard.** `RequireAuth` loads the session once and
-puts the subject on the request; nothing in the module loads it again.
-
-**`arandu.mod.toml` declares what the package does** — network, filesystem,
-exec, migrations — and the suite compares the declaration against what the code
-*calls*, not against what it imports: `net/http` is imported by everything with
-a route and says nothing. A package that says it makes no outbound calls and
-then opens one fails its own tests, and that is the only place the comparison
-happens. `aru doctor` audits the application it is run inside and never loads a
-dependency, so nothing audits an installed package except the package itself.
-
-## Tests
+Hashes the version in the folder and the one a module proxy serves, and compares
+them. Run it after the tag is on GitHub; it says whether the folder can go.
 
 ```bash
+go run github.com/hyz-is/arandu-goproxy@latest verify github.com/hyz-is/arandu-ticket@v0.5.0 --to deploy/goproxy
+```
+
+| exit code | meaning |
+| --- | --- |
+| 0 | the proxy serves the same hashes as the folder: delete the folder |
+| 2 | the proxy serves other content for that version: keep the folder, and settle `go.sum` before building from the published tag |
+| 3 | the proxy has not seen the version yet: ask it once (`GOPROXY=https://proxy.golang.org go list -m <module>@<version>`) and run `verify` again |
+| 1 | anything else: a bad argument, a version that is not in the folder, a network error |
+
+`--proxy` changes the proxy to ask (`https://proxy.golang.org` by default). It
+must speak http or https; a `file://` proxy cannot be compared this way.
+
+## Use the folder in the application
+
+1. Add the version and take the `go.sum` lines it prints (they are also what
+   `go get` writes in the next step).
+
+2. Ask the go command for it, with the folder first in `GOPROXY`. The checksum
+   database has never heard of the version, so it is told not to ask:
+
+   ```bash
+   GOPROXY="file://$PWD/deploy/goproxy,https://proxy.golang.org,direct" \
+   GONOSUMDB=github.com/hyz-is/arandu-ticket \
+   go get github.com/hyz-is/arandu-ticket@v0.5.0
+   ```
+
+3. In the `Dockerfile`, before `go mod download`:
+
+   ```dockerfile
+   COPY deploy/goproxy /goproxy
+   ENV GOPROXY=file:///goproxy,https://proxy.golang.org,direct \
+       GONOSUMDB=github.com/hyz-is/arandu-ticket
+   ```
+
+   `go.sum` already holds the hashes, so the build verifies the folder's content
+   against them. `GONOSUMDB` takes a comma-separated list of patterns when more
+   than one module lives in the folder.
+
+4. Commit `deploy/goproxy` with the change that needs it.
+
+## Remove it afterwards
+
+When the tag is on GitHub:
+
+1. `git push origin v0.5.0` in the module's checkout.
+2. Make `proxy.golang.org` fetch it once, and compare:
+
+   ```bash
+   GOPROXY=https://proxy.golang.org go list -m github.com/hyz-is/arandu-ticket@v0.5.0
+   go run github.com/hyz-is/arandu-goproxy@latest verify github.com/hyz-is/arandu-ticket@v0.5.0 --to deploy/goproxy
+   ```
+
+3. On exit code 0, delete `deploy/goproxy` and the two `Dockerfile` lines
+   (`COPY deploy/goproxy /goproxy` and the `ENV GOPROXY=... GONOSUMDB=...`).
+   `go.sum` stays as it is: the hashes are the same ones the public proxy serves.
+
+If the exit code is 2, the tag that was pushed is not the one the folder was
+built from. Do not delete anything: the application's `go.sum` holds the
+folder's hashes.
+
+## What it guarantees
+
+The hashes it prints are the ones `go mod download` computes from the same tag.
+The tests build a repository, run `go mod download` against it with
+`url.insteadOf`, and compare the zip hash, the `go.mod` hash, the `.mod` file and
+the version metadata, for a module at the root, a module in a subdirectory, a
+major version above one and a working tree that has moved past the tag. They
+also run `go mod download` against the generated folder as a `file://` GOPROXY
+and compare again. The real case, `arandu-ticket` v0.5.0, is
+`TestTheRealTicketVersion`; it runs when
+`ARANDU_GOPROXY_TICKET_CHECKOUT` points at that checkout.
+
+## What it does not do
+
+- It does not write the application's `go.mod`, `go.sum` or `Dockerfile`; the
+  steps above are yours.
+- It does not publish, tag or push anything.
+- It does not follow a module's own dependencies: they come from the public
+  proxy, or from the folder if you `add` them too.
+- It builds `.info` with the version and the commit time only. The go command
+  also records where the tag came from; nothing reads that field to resolve a
+  version.
+
+## The four gates
+
+```bash
+export GOWORK=off
+gofmt -l $(find . -name '*.go' -not -path '*/testdata/*' -not -name '*.kyse.go')
+go build ./...
+go vet ./...
 go test -race ./...
 ```
-
-The denial suite constructs the Service with a nil database, so even building
-`Goproxys(nil)` would panic. The structural twin reads the allowed path and
-rejects any Service method that reaches the Model before `Authorize`, and any
-handler that loads the session or picks a status itself. The route tests drive
-the module with no session, with a signed-in subject and with a rejected input,
-on that same handle over no database.
-
-## Licence
-
-MIT. See [LICENSE.md](LICENSE.md). Copyright HYZIS.

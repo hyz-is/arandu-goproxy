@@ -1,3 +1,7 @@
+# The binary `go build` leaves at the root when this is the only package.
+/arandu-goproxy
+/goproxy
+
 # What never belongs in the repository.
 #
 # A package has no build output of its own -- `go get` compiles it in the

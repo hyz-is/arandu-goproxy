@@ -25,21 +25,16 @@ unless you ask not to be.
 
 ## What is in scope
 
-Anything that lets a caller reach data a policy did not authorize. In
-particular:
+This is a command that writes a folder and compares hashes. In particular:
 
-- a path from a handler to a Model or database handle that does not pass through
-  the Service and its Policy;
-- a route reachable without `RequireAuth`, or a handler that takes who is
-  asking from anywhere but the subject the guard put on the request;
-- a Model terminal reached before `security.Authorize`;
-- a query whose tenant scope is disabled, or a tenant taken from anywhere but
-  `data.Tenant(g)`;
-- a `Grant` that can be produced without a policy returning nil;
-- a field reaching a response that `Resource` does not list.
+- a way to make `add` write outside the `--to` folder, or read outside the Git
+  checkout it was pointed at;
+- a way to make `add` or `verify` run a program other than `git`;
+- a way for `verify` to report that a proxy serves the same content as the
+  folder when it does not.
 
 ## What is not
 
-- A vulnerability in the framework itself. Report that to the framework.
-- A policy that is too permissive in an application that opened it. What this
-  package ships denies everything; what an application opens is its own.
+- A vulnerability in Go, in Git or in `golang.org/x/mod`. Report that upstream.
+- A module whose content is malicious: the command packs exactly what the tag
+  holds, and reviewing a tag is the author's job.
